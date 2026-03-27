@@ -139,6 +139,35 @@ YOUTUBE_SCOPES = [
 ]
 
 # ──────────────────────────────────────────
+# Character / Animation Settings
+# ──────────────────────────────────────────
+VIDEO_STYLE = os.getenv("VIDEO_STYLE", "animated")  # "static" or "animated"
+
+CHARACTER_PROFILES = {
+    "Sarah": {
+        "skin": (244, 194, 162),
+        "hair": (90, 55, 35),
+        "hair_style": "long",
+        "eye": (80, 50, 30),
+        "lip": (220, 120, 120),
+        "outfit": (230, 140, 60),
+        "highlight": (255, 215, 0),
+    },
+    "James": {
+        "skin": (220, 180, 150),
+        "hair": (50, 35, 25),
+        "hair_style": "short",
+        "eye": (60, 40, 25),
+        "lip": (200, 130, 120),
+        "outfit": (60, 140, 180),
+        "highlight": (0, 191, 255),
+    },
+}
+
+CUSTOM_CHARACTER_DIR = PROJECT_ROOT / "assets" / "characters"
+CUSTOM_CHARACTER_DIR.mkdir(parents=True, exist_ok=True)
+
+# ──────────────────────────────────────────
 # Logging
 # ──────────────────────────────────────────
 LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO")
