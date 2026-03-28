@@ -203,23 +203,21 @@ def run_chunk3(audio_result, session_dir):
 # Chunk 4 — Video Assembly
 # ──────────────────────────────────────────
 def run_chunk4(script, audio_result, session_dir, topic):
-    from config.settings import VIDEO_STYLE
-
     video_type = topic.get("video_type", "short")
     profile = VIDEO_TYPE_PROFILES[video_type]
 
     logger.info("=" * 60)
     logger.info("CHUNK 4 — VIDEO ASSEMBLY — STARTED")
     logger.info(
-        "  Type: %s | %s | Style: %s | Resolution: %dx%d",
-        video_type, profile["label"], VIDEO_STYLE,
+        "  Type: %s | %s | Resolution: %dx%d",
+        video_type, profile["label"],
         profile["resolution"]["width"], profile["resolution"]["height"],
     )
     logger.info("=" * 60)
 
     video_dir = sm.get_video_dir(session_dir)
 
-    # Step 1: Thumbnail (always generated)
+    # Step 1: Thumbnail
     logger.info("[Step 1/4] Creating thumbnail...")
 
     from chunk4_video.image_generator import ImageGenerator
@@ -230,75 +228,43 @@ def run_chunk4(script, audio_result, session_dir, topic):
 
     logger.info("[Step 1/4] Thumbnail created ✓")
 
+    # Step 2: Generate frames from templates
+    logger.info("[Step 2/4] Generating frames from templates...")
+
+    from chunk4_video.frame_generator import FrameGenerator
+    frame_gen = FrameGenerator()
+
+    frame_data = frame_gen.generate_all_frames(
+        segments=audio_result.segments,
+        topic_title=script.topic,
+        video_type=video_type,
+        output_dir=video_dir,
+    )
+
+    logger.info("[Step 2/4] Frames generated ✓ | count=%d", len(frame_data))
+
+    # Step 3: Assemble video
+    logger.info("[Step 3/4] Assembling video with FFmpeg...")
+
+    audio_dir = sm.get_audio_dir(session_dir)
+    merged_audio = audio_dir / "merged.mp3"
+    output_video = video_dir / "final.mp4"
+
     from chunk4_video.video_assembler import VideoAssembler
     assembler = VideoAssembler()
 
-    if VIDEO_STYLE == "animated":
-        # ── Animated: per-segment character frames ──
-        logger.info("[Step 2/4] Generating character frames...")
-
-        from chunk4_video.frame_generator import FrameGenerator
-        frame_gen = FrameGenerator()
-
-        frame_data = frame_gen.generate_all_frames(
-            segments=audio_result.segments,
-            topic_title=script.topic,
-            video_type=video_type,
-            output_dir=video_dir,
-        )
-
-        logger.info(
-            "[Step 2/4] Frames generated ✓ | count=%d", len(frame_data),
-        )
-
-        logger.info("[Step 3/4] Assembling animated video...")
-
-        audio_dir = sm.get_audio_dir(session_dir)
-        merged_audio = audio_dir / "merged.mp3"
-        output_video = video_dir / "final.mp4"
-
-        video_result = assembler.assemble_animated(
-            frame_data=frame_data,
-            audio_path=merged_audio,
-            output_path=output_video,
-            video_type=video_type,
-        )
-
-    else:
-        # ── Static: single background + ASS subtitles ──
-        logger.info("[Step 2/4] Creating background image...")
-
-        bg_path = video_dir / "background.png"
-        img_gen.create_background(script.topic, video_type, bg_path)
-
-        logger.info("[Step 2/4] Background created ✓")
-
-        logger.info("[Step 3/4] Generating ASS subtitles + assembling...")
-
-        subtitle_json = sm.get_subtitle_json_path(session_dir)
-
-        from chunk4_video.ass_generator import ASSGenerator
-        ass_gen = ASSGenerator()
-
-        ass_path = video_dir / "subtitles.ass"
-        ass_gen.generate(subtitle_json, video_type, ass_path)
-
-        audio_dir = sm.get_audio_dir(session_dir)
-        merged_audio = audio_dir / "merged.mp3"
-        output_video = video_dir / "final.mp4"
-
-        video_result = assembler.assemble(
-            background_path=bg_path,
-            audio_path=merged_audio,
-            ass_path=ass_path,
-            output_path=output_video,
-            video_type=video_type,
-        )
+    video_result = assembler.assemble_animated(
+        frame_data=frame_data,
+        audio_path=merged_audio,
+        output_path=output_video,
+        video_type=video_type,
+    )
 
     video_result.thumbnail_path = str(thumb_path)
 
     logger.info("[Step 3/4] Video assembled ✓")
 
+    # Step 4: Save result
     logger.info("[Step 4/4] Saving result...")
     sm.save_video_result(session_dir, video_result)
     sm.mark_chunk_complete(session_dir, "chunk4", "video/final.mp4")
@@ -309,7 +275,6 @@ def run_chunk4(script, audio_result, session_dir, topic):
     logger.info("CHUNK 4 — COMPLETE ✓")
     logger.info("=" * 60)
     return video_result
-
 def _video_summary(result):
     lines = [
         "",

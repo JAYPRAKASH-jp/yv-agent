@@ -5,24 +5,66 @@ from PIL import Image, ImageDraw, ImageFont
 
 from config.settings import (
     CHANNEL_NAME,
-    SPEAKERS,
     VIDEO_TYPE_PROFILES,
     CHARACTER_PROFILES,
+    TEMPLATE_FILES,
+    SPEAKER_TEMPLATE_MAP,
 )
 from chunk4_video.font_manager import find_font
-from chunk4_video.character_generator import CharacterGenerator, PORTRAIT_SIZE
 
 logger = logging.getLogger(__name__)
 
+# ──────────────────────────────────────────
 # Colors
-BG_TOP = (12, 12, 35)
-BG_BOTTOM = (30, 15, 55)
+# ──────────────────────────────────────────
 WHITE = (255, 255, 255)
+OFF_WHITE = (230, 230, 240)
 DIM_GRAY = (100, 100, 130)
-DARK_PANEL = (20, 18, 40, 200)
-SUBTITLE_BG = (15, 12, 30, 220)
-SPEAKING_LABEL_COLOR = (50, 200, 80)
-LISTENING_LABEL_COLOR = (120, 120, 140)
+BUBBLE_BG = (18, 16, 38, 230)
+BUBBLE_BORDER = (50, 48, 75, 120)
+TITLE_BG = (10, 8, 28, 180)
+
+# ──────────────────────────────────────────
+# Layout — where to place title and subtitle
+# ──────────────────────────────────────────
+TEXT_LAYOUT = {
+    "short": {
+        "title_y": 140,
+        "title_max_width_offset": 100,
+        "channel_y": 100,
+        "font_channel": 24,
+        "font_title": 34,
+        "title_spacing": 8,
+        "title_bg_pad_top": 80,
+        "title_bg_pad_bottom": 20,
+        "bubble_margin_bottom": 260,
+        "bubble_pad_x": 50,
+        "bubble_pad_inner": 22,
+        "bubble_accent_w": 6,
+        "bubble_radius": 16,
+        "font_speaker": 30,
+        "font_text": 28,
+        "line_height": 38,
+    },
+    "wide": {
+        "title_y": 85,
+        "title_max_width_offset": 200,
+        "channel_y": 45,
+        "font_channel": 22,
+        "font_title": 38,
+        "title_spacing": 6,
+        "title_bg_pad_top": 25,
+        "title_bg_pad_bottom": 15,
+        "bubble_margin_bottom": 100,
+        "bubble_pad_x": 80,
+        "bubble_pad_inner": 26,
+        "bubble_accent_w": 6,
+        "bubble_radius": 16,
+        "font_speaker": 32,
+        "font_text": 30,
+        "line_height": 40,
+    },
+}
 
 
 class FrameGenerator:
@@ -30,8 +72,8 @@ class FrameGenerator:
     def __init__(self):
         self.font_regular = find_font(bold=False)
         self.font_bold = find_font(bold=True)
-        self.char_gen = CharacterGenerator()
-        self.bg_cache = {}
+        self.template_cache = {}
+        self.speakers = list(CHARACTER_PROFILES.keys())
 
     def generate_all_frames(self, segments, topic_title, video_type,
                             output_dir):
@@ -43,25 +85,28 @@ class FrameGenerator:
         dims = profile["resolution"]
         width = dims["width"]
         height = dims["height"]
+        layout_key = "short" if video_type == "short" else "wide"
+        layout = TEXT_LAYOUT[layout_key]
 
         logger.info(
-            "Generating frames | segments=%d | type=%s | size=%dx%d",
+            "Generating frames from templates | segments=%d | type=%s | "
+            "size=%dx%d",
             len(segments), video_type, width, height,
         )
 
-        # Generate character portraits
-        char_dir = output_dir / "characters"
-        self.char_gen.generate_all(char_dir)
-
-        # Generate background base
-        bg_base = self._create_background(width, height, topic_title, video_type)
+        # Validate templates exist
+        self._validate_templates(layout_key)
 
         frame_paths = []
 
         for i, seg in enumerate(segments):
-            # Speaking frame
+            # Get correct template
+            template = self._get_template(seg.speaker, layout_key, width, height)
+
+            # Create frame with title + subtitle
             frame = self._create_frame(
-                bg_base.copy(), seg, width, height, video_type,
+                template.copy(), seg.speaker, seg.text,
+                topic_title, width, height, layout,
             )
 
             frame_path = frames_dir / f"frame_{i + 1:04d}_{seg.speaker.lower()}.png"
@@ -74,24 +119,25 @@ class FrameGenerator:
             })
 
             logger.debug(
-                "Frame %d generated | speaker=%s | duration=%.1fs",
-                i + 1, seg.speaker,
-                (seg.end_ms - seg.start_ms) / 1000,
+                "Frame %d | speaker=%s | %.1fs",
+                i + 1, seg.speaker, (seg.end_ms - seg.start_ms) / 1000,
             )
 
-            # Transition frame (pause between segments)
+            # Pause frame between segments
             if i < len(segments) - 1:
-                next_seg = segments[i + 1]
-                gap_ms = next_seg.start_ms - seg.end_ms
-
+                gap_ms = segments[i + 1].start_ms - seg.end_ms
                 if gap_ms > 50:
-                    trans_frame = self._create_transition_frame(
-                        bg_base.copy(), width, height, video_type,
+                    pause_template = self._get_template(
+                        None, layout_key, width, height,
                     )
-                    trans_path = frames_dir / f"frame_{i + 1:04d}_pause.png"
-                    trans_frame.save(str(trans_path), "PNG")
+                    pause_frame = self._create_pause_frame(
+                        pause_template.copy(), topic_title,
+                        width, height, layout,
+                    )
+                    pause_path = frames_dir / f"frame_{i + 1:04d}_pause.png"
+                    pause_frame.save(str(pause_path), "PNG")
                     frame_paths.append({
-                        "path": str(trans_path),
+                        "path": str(pause_path),
                         "duration_ms": gap_ms,
                         "type": "pause",
                         "speaker": "none",
@@ -103,433 +149,250 @@ class FrameGenerator:
         )
         return frame_paths
 
-    def _create_background(self, width, height, topic_title, video_type):
-        img = Image.new("RGB", (width, height))
-        draw = ImageDraw.Draw(img)
+    # ──────────────────────────────────────
+    # Template Loading
+    # ──────────────────────────────────────
 
-        for y in range(height):
-            ratio = y / height
-            r = int(BG_TOP[0] * (1 - ratio) + BG_BOTTOM[0] * ratio)
-            g = int(BG_TOP[1] * (1 - ratio) + BG_BOTTOM[1] * ratio)
-            b = int(BG_TOP[2] * (1 - ratio) + BG_BOTTOM[2] * ratio)
-            draw.line([(0, y), (width, y)], fill=(r, g, b))
+    def _validate_templates(self, layout_key):
+        templates = TEMPLATE_FILES.get(layout_key, {})
 
-        if video_type == "short":
-            self._draw_bg_header_short(draw, width, topic_title)
+        if not templates:
+            raise FileNotFoundError(
+                f"No templates configured for layout '{layout_key}'"
+            )
+
+        for key, path in templates.items():
+            if not path.exists():
+                raise FileNotFoundError(
+                    f"Template image not found: {path}\n"
+                    f"Please place your template images in the correct folder."
+                )
+
+        logger.info(
+            "Templates validated | layout=%s | count=%d",
+            layout_key, len(templates),
+        )
+
+    def _get_template(self, speaker_name, layout_key, width, height):
+        # Determine which template to use
+        if speaker_name is None:
+            template_key = "both_listening"
         else:
-            self._draw_bg_header_wide(draw, width, topic_title)
+            template_key = SPEAKER_TEMPLATE_MAP.get(
+                speaker_name, "both_listening",
+            )
 
-        return img
+        # For short layout: only both_listening exists
+        templates = TEMPLATE_FILES.get(layout_key, {})
+        if template_key not in templates:
+            template_key = "both_listening"
+
+        # Cache key
+        cache_key = f"{layout_key}_{template_key}"
+
+        if cache_key not in self.template_cache:
+            path = templates[template_key]
+            img = Image.open(str(path)).convert("RGBA")
+            img = img.resize((width, height), Image.LANCZOS)
+            self.template_cache[cache_key] = img
+
+            logger.info(
+                "Template loaded and cached | key=%s | path=%s | resized=%dx%d",
+                cache_key, path.name, width, height,
+            )
+
+        return self.template_cache[cache_key].copy()
 
     # ──────────────────────────────────────
-    # UPDATED: Shifted Down Header
+    # Frame Creation
     # ──────────────────────────────────────
-    def _draw_bg_header_short(self, draw, width, topic_title):
-        font_channel = self._load_font(28, bold=True)
-        font_topic = self._load_font(36, bold=True)
 
-        # Shifted Y from 60 to 140
+    def _create_frame(self, template, speaker, text, topic_title,
+                      width, height, layout):
+        overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(overlay)
+
+        # Add title at top
+        self._draw_title(draw, width, topic_title, layout)
+
+        # Add speech bubble at bottom
+        self._draw_speech_bubble(draw, width, height, speaker, text, layout)
+
+        # Composite
+        result = Image.alpha_composite(template, overlay)
+        return result.convert("RGB")
+
+    def _create_pause_frame(self, template, topic_title, width, height,
+                            layout):
+        overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(overlay)
+
+        # Only title, no subtitle during pause
+        self._draw_title(draw, width, topic_title, layout)
+
+        result = Image.alpha_composite(template, overlay)
+        return result.convert("RGB")
+
+    # ──────────────────────────────────────
+    # Title Overlay
+    # ──────────────────────────────────────
+
+    def _draw_title(self, draw, width, topic_title, layout):
+        font_channel = self._load_font(layout["font_channel"], bold=True)
+        font_title = self._load_font(layout["font_title"], bold=True)
+
+        sarah_highlight = CHARACTER_PROFILES[self.speakers[0]]["highlight"]
+
+        # Calculate title text height
+        max_w = width - layout["title_max_width_offset"]
+        wrapped = self._wrap_text(topic_title, font_title, max_w)
+        title_block_h = len(wrapped) * (layout["font_title"] + layout["title_spacing"])
+
+        # Semi-transparent background behind title
+        bg_top = layout["title_bg_pad_top"]
+        bg_bottom = layout["title_y"] + title_block_h + layout["title_bg_pad_bottom"]
+
+        draw.rectangle(
+            [0, bg_top - 10, width, bg_bottom],
+            fill=TITLE_BG,
+        )
+
+        # Channel name
         draw.text(
-            (width // 2, 140),
+            (width // 2, layout["channel_y"]),
             CHANNEL_NAME.upper(),
-            fill=CHARACTER_PROFILES["Sarah"]["highlight"],
+            fill=sarah_highlight,
             font=font_channel,
             anchor="mt",
         )
 
-        wrapped = self._wrap_text(topic_title, font_topic, width - 100)
-        # Shifted Y from 120 to 200
+        # Topic title
         draw.multiline_text(
-            (width // 2, 200),
+            (width // 2, layout["title_y"]),
             "\n".join(wrapped),
             fill=WHITE,
-            font=font_topic,
+            font=font_title,
             anchor="mt",
             align="center",
-            spacing=8,
+            spacing=layout["title_spacing"],
         )
 
     # ──────────────────────────────────────
-    # UPDATED: Shifted Down Header (Regular/Long)
+    # Speech Bubble
     # ──────────────────────────────────────
-    def _draw_bg_header_wide(self, draw, width, topic_title):
-        font_channel = self._load_font(24, bold=True)
-        font_topic = self._load_font(38, bold=True)
 
-        # Shifted Y from 35 to 80
-        draw.text(
-            (60, 80),
-            CHANNEL_NAME.upper(),
-            fill=CHARACTER_PROFILES["Sarah"]["highlight"],
-            font=font_channel,
-            anchor="lm",
+    def _draw_speech_bubble(self, draw, width, height, speaker, text,
+                            layout):
+        font_speaker = self._load_font(layout["font_speaker"], bold=True)
+        font_text = self._load_font(layout["font_text"], bold=False)
+        line_h = layout["line_height"]
+
+        pad_x = layout["bubble_pad_x"]
+        pad_inner = layout["bubble_pad_inner"]
+        accent_w = layout["bubble_accent_w"]
+        radius = layout["bubble_radius"]
+
+        profile = CHARACTER_PROFILES.get(speaker, {})
+        accent_color = profile.get("highlight", (255, 255, 255))
+
+        # Speaker on left or right
+        speaker_idx = (
+            self.speakers.index(speaker) if speaker in self.speakers else 0
         )
+        accent_on_left = (speaker_idx == 0)
 
-        wrapped = self._wrap_text(topic_title, font_topic, width - 200)
-        draw.text(
-            (width // 2, 80),
-            " — ".join(wrapped[:1]),
-            fill=WHITE,
-            font=font_topic,
-            anchor="mm",
-        )
+        # Wrap text
+        available_w = width - 2 * pad_x - 2 * pad_inner - accent_w - 10
+        wrapped = self._wrap_text(text, font_text, available_w)
 
-        # Shifted line Y from 65 to 130
-        draw.line([(40, 130), (width - 40, 130)], fill=(60, 60, 90), width=2)
+        # Calculate bubble size
+        # Speaker name line + text lines
+        text_block_h = (len(wrapped) + 1) * line_h
+        bubble_h = text_block_h + 2 * pad_inner
 
-    def _create_frame(self, bg, segment, width, height, video_type):
-        img = bg.convert("RGBA")
-        overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))
-        draw = ImageDraw.Draw(overlay)
+        bubble_bottom = height - layout["bubble_margin_bottom"]
+        bubble_top = bubble_bottom - bubble_h
 
-        speaker = segment.speaker
-        text = segment.text
-
-        speakers_list = list(CHARACTER_PROFILES.keys())
-        active_name = speaker
-        inactive_name = [s for s in speakers_list if s != speaker][0]
-
-        if video_type == "short":
-            self._place_characters_vertical(
-                overlay, draw, active_name, inactive_name,
-                width, height,
-            )
-            self._draw_subtitle_short(draw, width, height, speaker, text)
-        else:
-            self._place_characters_horizontal(
-                overlay, draw, active_name, inactive_name,
-                width, height,
-            )
-            self._draw_subtitle_wide(draw, width, height, speaker, text)
-
-        img = Image.alpha_composite(img, overlay)
-        return img.convert("RGB")
-
-    def _create_transition_frame(self, bg, width, height, video_type):
-        img = bg.convert("RGBA")
-        overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))
-        draw = ImageDraw.Draw(overlay)
-
-        speakers_list = list(CHARACTER_PROFILES.keys())
-
-        if video_type == "short":
-            self._place_characters_vertical(
-                overlay, draw, None, None,
-                width, height, both_listening=True,
-            )
-        else:
-            self._place_characters_horizontal(
-                overlay, draw, None, None,
-                width, height, both_listening=True,
-            )
-
-        img = Image.alpha_composite(img, overlay)
-        return img.convert("RGB")
-
-    def _place_characters_horizontal(self, overlay, draw,
-                                     active_name, inactive_name,
-                                     width, height,
-                                     both_listening=False):
-        speakers = list(CHARACTER_PROFILES.keys())
-        portrait_size = min(PORTRAIT_SIZE, height // 2 - 40)
-        center_y = height // 2 - 20
-
-        positions = [
-            (width // 4, center_y),
-            (3 * width // 4, center_y),
-        ]
-
-        for idx, name in enumerate(speakers):
-            px, py = positions[idx]
-            profile = CHARACTER_PROFILES[name]
-
-            if both_listening:
-                is_active = False
-                state = "listening"
-            else:
-                is_active = (name == active_name)
-                state = "speaking" if is_active else "listening"
-
-            ring_color = profile["highlight"]
-            if is_active:
-                glow_r = portrait_size // 2 + 25
-                draw.ellipse(
-                    [px - glow_r, py - glow_r, px + glow_r, py + glow_r],
-                    fill=(*ring_color, 40),
-                    outline=(*ring_color, 180),
-                    width=4,
-                )
-
-            circle_r = portrait_size // 2 + 8
-            if is_active:
-                circle_fill = (*ring_color, 60)
-            else:
-                circle_fill = (40, 40, 60, 150)
-
-            draw.ellipse(
-                [px - circle_r, py - circle_r, px + circle_r, py + circle_r],
-                fill=circle_fill,
-            )
-
-            portrait = self.char_gen.get_portrait(name, state)
-            portrait = portrait.resize(
-                (portrait_size, portrait_size), Image.LANCZOS,
-            )
-
-            if not is_active and not both_listening:
-                portrait = self._dim_image(portrait, 0.6)
-
-            paste_x = px - portrait_size // 2
-            paste_y = py - portrait_size // 2
-            overlay.paste(portrait, (paste_x, paste_y), portrait)
-
-            font_name = self._load_font(28, bold=True)
-            name_y = py + portrait_size // 2 + 20
-            draw.text(
-                (px, name_y),
-                name,
-                fill=ring_color if is_active else DIM_GRAY,
-                font=font_name,
-                anchor="mt",
-            )
-
-            font_status = self._load_font(18, bold=False)
-            status_y = name_y + 32
-            if is_active:
-                draw.text(
-                    (px, status_y),
-                    "🎤 SPEAKING",
-                    fill=SPEAKING_LABEL_COLOR,
-                    font=font_status,
-                    anchor="mt",
-                )
-            else:
-                draw.text(
-                    (px, status_y),
-                    "listening...",
-                    fill=LISTENING_LABEL_COLOR,
-                    font=font_status,
-                    anchor="mt",
-                )
-
-    # ──────────────────────────────────────
-    # UPDATED: Shifted Down Characters in Shorts
-    # ──────────────────────────────────────
-    def _place_characters_vertical(self, overlay, draw,
-                                   active_name, inactive_name,
-                                   width, height,
-                                   both_listening=False):
-        speakers = list(CHARACTER_PROFILES.keys())
-        portrait_size = min(PORTRAIT_SIZE - 60, width // 3)
-        cx = width // 2
-
-        # Shifted Y down by about 80px to accommodate shifted header
-        positions = [
-            (cx, 500), # Old was 420
-            (cx, 900), # Old was 820
-        ]
-
-        for idx, name in enumerate(speakers):
-            px, py = positions[idx]
-            profile = CHARACTER_PROFILES[name]
-
-            if both_listening:
-                is_active = False
-                state = "listening"
-            else:
-                is_active = (name == active_name)
-                state = "speaking" if is_active else "listening"
-
-            ring_color = profile["highlight"]
-            if is_active:
-                glow_r = portrait_size // 2 + 20
-                draw.ellipse(
-                    [px - glow_r, py - glow_r, px + glow_r, py + glow_r],
-                    fill=(*ring_color, 40),
-                    outline=(*ring_color, 180),
-                    width=4,
-                )
-
-            circle_r = portrait_size // 2 + 6
-            if is_active:
-                circle_fill = (*ring_color, 60)
-            else:
-                circle_fill = (40, 40, 60, 150)
-
-            draw.ellipse(
-                [px - circle_r, py - circle_r, px + circle_r, py + circle_r],
-                fill=circle_fill,
-            )
-
-            portrait = self.char_gen.get_portrait(name, state)
-            portrait = portrait.resize(
-                (portrait_size, portrait_size), Image.LANCZOS,
-            )
-
-            if not is_active and not both_listening:
-                portrait = self._dim_image(portrait, 0.6)
-
-            paste_x = px - portrait_size // 2
-            paste_y = py - portrait_size // 2
-            overlay.paste(portrait, (paste_x, paste_y), portrait)
-
-            font_name = self._load_font(26, bold=True)
-            name_y = py + portrait_size // 2 + 16
-            draw.text(
-                (px, name_y),
-                name,
-                fill=ring_color if is_active else DIM_GRAY,
-                font=font_name,
-                anchor="mt",
-            )
-
-            font_status = self._load_font(16, bold=False)
-            status_y = name_y + 28
-            if is_active:
-                draw.text(
-                    (px, status_y),
-                    "🎤 SPEAKING",
-                    fill=SPEAKING_LABEL_COLOR,
-                    font=font_status,
-                    anchor="mt",
-                )
-            else:
-                draw.text(
-                    (px, status_y),
-                    "listening...",
-                    fill=LISTENING_LABEL_COLOR,
-                    font=font_status,
-                    anchor="mt",
-                )
-
-    # ──────────────────────────────────────
-    # UPDATED: Shifted Up Subtitles (Wide)
-    # ──────────────────────────────────────
-    def _draw_subtitle_wide(self, draw, width, height, speaker, text):
-        font_sub = self._load_font(36, bold=False)
-        font_name = self._load_font(36, bold=True)
-
-        display = f"{speaker}: {text}"
-        wrapped = self._wrap_text(display, font_sub, width - 160)
-        block = "\n".join(wrapped)
-
-        line_count = len(wrapped)
-        line_height = 44
-        total_text_h = line_count * line_height + 40
-
-        # Subtitle panel was shifted up from bottom (from -30 to -120)
-        panel_y = height - total_text_h - 120 
+        # Main bubble
         draw.rounded_rectangle(
-            [60, panel_y, width - 60, panel_y + total_text_h],
-            radius=16,
-            fill=SUBTITLE_BG,
+            [pad_x, bubble_top, width - pad_x, bubble_bottom],
+            radius=radius,
+            fill=BUBBLE_BG,
+            outline=BUBBLE_BORDER,
+            width=1,
         )
 
-        speaker_color = CHARACTER_PROFILES.get(speaker, {}).get(
-            "highlight", WHITE,
-        )
+        # Accent strip
+        if accent_on_left:
+            draw.rounded_rectangle(
+                [pad_x, bubble_top, pad_x + accent_w, bubble_bottom],
+                radius=radius,
+                fill=(*accent_color, 220),
+            )
+            text_x = pad_x + accent_w + pad_inner
+        else:
+            draw.rounded_rectangle(
+                [width - pad_x - accent_w, bubble_top,
+                 width - pad_x, bubble_bottom],
+                radius=radius,
+                fill=(*accent_color, 220),
+            )
+            text_x = pad_x + pad_inner
 
-        text_y = panel_y + 20
+        # Pointer triangle
+        pointer_y = bubble_top + 25
+        if accent_on_left:
+            draw.polygon(
+                [
+                    (pad_x - 10, pointer_y + 8),
+                    (pad_x + 2, pointer_y),
+                    (pad_x + 2, pointer_y + 16),
+                ],
+                fill=(*accent_color, 200),
+            )
+        else:
+            draw.polygon(
+                [
+                    (width - pad_x + 10, pointer_y + 8),
+                    (width - pad_x - 2, pointer_y),
+                    (width - pad_x - 2, pointer_y + 16),
+                ],
+                fill=(*accent_color, 200),
+            )
+
+        # Speaker name
+        text_y = bubble_top + pad_inner
+        draw.text(
+            (text_x, text_y),
+            f"{speaker}:",
+            fill=accent_color,
+            font=font_speaker,
+        )
+        text_y += line_h
+
+        # Dialogue text
         for line in wrapped:
-            if line.startswith(f"{speaker}:"):
-                name_part = f"{speaker}:"
-                rest_part = line[len(name_part):]
-
-                name_w = font_name.getbbox(name_part)[2]
-
-                draw.text(
-                    (90, text_y),
-                    name_part,
-                    fill=speaker_color,
-                    font=font_name,
-                )
-                draw.text(
-                    (90 + name_w + 4, text_y),
-                    rest_part,
-                    fill=WHITE,
-                    font=font_sub,
-                )
-            else:
-                draw.text(
-                    (90, text_y),
-                    line,
-                    fill=WHITE,
-                    font=font_sub,
-                )
-            text_y += line_height
+            draw.text(
+                (text_x, text_y),
+                line,
+                fill=OFF_WHITE,
+                font=font_text,
+            )
+            text_y += line_h
 
     # ──────────────────────────────────────
-    # UPDATED: Shifted Up Subtitles (Shorts)
+    # Utilities
     # ──────────────────────────────────────
-    def _draw_subtitle_short(self, draw, width, height, speaker, text):
-        font_sub = self._load_font(32, bold=False)
-        font_name = self._load_font(32, bold=True)
-
-        display = f"{speaker}: {text}"
-        wrapped = self._wrap_text(display, font_sub, width - 100)
-        block = "\n".join(wrapped)
-
-        line_count = len(wrapped)
-        line_height = 40
-        total_text_h = line_count * line_height + 40
-
-        # Subtitle panel shifted up significantly for Shorts (from -50 to -240) 
-        panel_y = height - total_text_h - 240
-        draw.rounded_rectangle(
-            [40, panel_y, width - 40, panel_y + total_text_h],
-            radius=14,
-            fill=SUBTITLE_BG,
-        )
-
-        speaker_color = CHARACTER_PROFILES.get(speaker, {}).get(
-            "highlight", WHITE,
-        )
-
-        text_y = panel_y + 20
-        for line in wrapped:
-            if line.startswith(f"{speaker}:"):
-                name_part = f"{speaker}:"
-                rest_part = line[len(name_part):]
-                name_w = font_name.getbbox(name_part)[2]
-
-                draw.text(
-                    (60, text_y),
-                    name_part,
-                    fill=speaker_color,
-                    font=font_name,
-                )
-                draw.text(
-                    (60 + name_w + 4, text_y),
-                    rest_part,
-                    fill=WHITE,
-                    font=font_sub,
-                )
-            else:
-                draw.text(
-                    (60, text_y),
-                    line,
-                    fill=WHITE,
-                    font=font_sub,
-                )
-            text_y += line_height
-
-
-    def _dim_image(self, img, factor):
-        from PIL import ImageEnhance
-        enhancer = ImageEnhance.Brightness(img)
-        return enhancer.enhance(factor)
 
     def _load_font(self, size, bold=False):
         font_path = self.font_bold if bold else self.font_regular
         if not font_path:
             font_path = self.font_bold or self.font_regular
-
         try:
             if font_path:
                 return ImageFont.truetype(font_path, size)
         except Exception:
             pass
-
         try:
             return ImageFont.load_default(size=size)
         except TypeError:
@@ -539,23 +402,19 @@ class FrameGenerator:
         words = text.split()
         lines = []
         current = ""
-
         for word in words:
             test = f"{current} {word}".strip()
             try:
                 bbox = font.getbbox(test)
-                text_width = bbox[2] - bbox[0]
+                tw = bbox[2] - bbox[0]
             except Exception:
-                text_width = len(test) * 20
-
-            if text_width <= max_width:
+                tw = len(test) * 20
+            if tw <= max_width:
                 current = test
             else:
                 if current:
                     lines.append(current)
                 current = word
-
         if current:
             lines.append(current)
-
         return lines if lines else [text]

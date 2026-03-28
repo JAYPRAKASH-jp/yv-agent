@@ -166,7 +166,33 @@ CHARACTER_PROFILES = {
 
 CUSTOM_CHARACTER_DIR = PROJECT_ROOT / "assets" / "characters"
 CUSTOM_CHARACTER_DIR.mkdir(parents=True, exist_ok=True)
+# ──────────────────────────────────────────
+# Template Settings
+# ──────────────────────────────────────────
+TEMPLATES_DIR = PROJECT_ROOT / "assets" / "templates"
+TEMPLATES_WIDE_DIR = TEMPLATES_DIR / "wide"
+TEMPLATES_SHORT_DIR = TEMPLATES_DIR / "short"
 
+TEMPLATE_FILES = {
+    "wide": {
+        # "sarah_speaking": TEMPLATES_WIDE_DIR / "sarah_speaking.png",
+        # "james_speaking": TEMPLATES_WIDE_DIR / "james_speaking.png",
+        # "both_listening": TEMPLATES_WIDE_DIR / "both_listening.png",
+        "sarah_speaking": TEMPLATES_WIDE_DIR / "padcast.png",
+        "james_speaking": TEMPLATES_WIDE_DIR / "padcast.png",
+        "both_listening": TEMPLATES_WIDE_DIR / "padcast.png",
+        "thumbnail": TEMPLATES_WIDE_DIR / "thumbnail.png",
+    },
+    "short": {
+        "both_listening": TEMPLATES_SHORT_DIR / "short.png",
+    },
+}
+
+# Map speaker names to template keys
+SPEAKER_TEMPLATE_MAP = {
+    "Sarah": "sarah_speaking",
+    "James": "james_speaking",
+}
 # ──────────────────────────────────────────
 # Logging
 # ──────────────────────────────────────────

@@ -24,38 +24,30 @@ class CharacterGenerator:
             self.portraits[name] = {}
 
             for state in STATES:
-                # Check for custom image first
                 custom_path = CUSTOM_CHARACTER_DIR / f"{name.lower()}_{state}.png"
                 if custom_path.exists():
                     logger.info(
-                        "Using custom character image | name=%s | state=%s | path=%s",
-                        name, state, custom_path,
+                        "Using custom character | name=%s | state=%s",
+                        name, state,
                     )
                     img = Image.open(str(custom_path)).convert("RGBA")
                     img = img.resize((PORTRAIT_SIZE, PORTRAIT_SIZE), Image.LANCZOS)
                     self.portraits[name][state] = img
                     continue
 
-                # Auto-generate
                 img = self._draw_character(name, profile, state)
                 save_path = output_dir / f"{name.lower()}_{state}.png"
                 img.save(str(save_path), "PNG")
                 self.portraits[name][state] = img
 
                 logger.info(
-                    "Character generated | name=%s | state=%s | size=%d",
-                    name, state, PORTRAIT_SIZE,
+                    "Character generated | name=%s | state=%s", name, state,
                 )
 
-        logger.info(
-            "All characters generated | count=%d | states=%d",
-            len(CHARACTER_PROFILES), len(STATES),
-        )
         return self.portraits
 
     def get_portrait(self, name, state):
         if name not in self.portraits:
-            logger.warning("Character '%s' not found, using first available", name)
             name = list(self.portraits.keys())[0]
         if state not in self.portraits[name]:
             state = "listening"
@@ -74,129 +66,152 @@ class CharacterGenerator:
         outfit = profile["outfit"]
         hair_style = profile["hair_style"]
 
-        # ── Chair back ──
+        # ── Chair ──
         chair_color = (55, 50, 70)
+        chair_back = (45, 40, 60)
+
+        # Chair back
         draw.rounded_rectangle(
-            [cx - 120, 180, cx + 120, size],
-            radius=20,
+            [cx - 130, 160, cx + 130, size],
+            radius=25,
+            fill=chair_back,
+        )
+
+        # Chair arms
+        draw.rounded_rectangle(
+            [cx - 140, 260, cx - 110, 340],
+            radius=8,
+            fill=chair_color,
+        )
+        draw.rounded_rectangle(
+            [cx + 110, 260, cx + 140, 340],
+            radius=8,
             fill=chair_color,
         )
 
         # ── Body / Shoulders ──
-        body_top = 230
+        body_top = 220
         draw.ellipse(
-            [cx - 110, body_top, cx + 110, body_top + 180],
+            [cx - 105, body_top, cx + 105, body_top + 180],
             fill=outfit,
         )
 
-        # Collar / neckline
-        draw.ellipse(
-            [cx - 35, body_top - 5, cx + 35, body_top + 40],
-            fill=skin,
+        # Collar
+        draw.polygon(
+            [(cx - 30, body_top + 5), (cx, body_top + 35), (cx + 30, body_top + 5)],
+            fill=self._lighten(outfit, 1.2),
         )
 
-        # ── Neck ──
+        # Neck
         draw.rectangle(
-            [cx - 25, 195, cx + 25, body_top + 15],
+            [cx - 22, 190, cx + 22, body_top + 15],
             fill=skin,
         )
 
         # ── Head ──
-        head_cy = 140
-        head_r = 85
+        head_cy = 130
+        head_r = 80
         draw.ellipse(
             [cx - head_r, head_cy - head_r, cx + head_r, head_cy + head_r],
             fill=skin,
         )
 
-        # ── Hair ──
+        # Ears
+        for ear_x in [cx - head_r + 5, cx + head_r - 5]:
+            draw.ellipse(
+                [ear_x - 8, head_cy - 10, ear_x + 8, head_cy + 10],
+                fill=skin,
+            )
+
+        # Hair
         self._draw_hair(draw, cx, head_cy, head_r, hair_color, hair_style)
 
         # ── Eyes ──
         eye_y = head_cy - 5
-        eye_spacing = 30
+        spacing = 28
 
-        for ex in [cx - eye_spacing, cx + eye_spacing]:
-            # White
+        for ex in [cx - spacing, cx + spacing]:
+            # Eye white
             draw.ellipse(
-                [ex - 14, eye_y - 10, ex + 14, eye_y + 10],
+                [ex - 13, eye_y - 9, ex + 13, eye_y + 9],
                 fill=(255, 255, 255),
             )
             # Iris
             draw.ellipse(
-                [ex - 8, eye_y - 8, ex + 8, eye_y + 8],
+                [ex - 7, eye_y - 7, ex + 7, eye_y + 7],
                 fill=eye_color,
             )
             # Pupil
             draw.ellipse(
-                [ex - 4, eye_y - 4, ex + 4, eye_y + 4],
+                [ex - 3, eye_y - 3, ex + 3, eye_y + 3],
                 fill=(10, 10, 10),
             )
-            # Eye shine
+            # Shine
             draw.ellipse(
-                [ex - 2, eye_y - 6, ex + 2, eye_y - 2],
-                fill=(255, 255, 255, 200),
+                [ex + 1, eye_y - 6, ex + 5, eye_y - 2],
+                fill=(255, 255, 255, 220),
             )
 
-        # ── Eyebrows ──
-        brow_y = eye_y - 18
-        for bx in [cx - eye_spacing, cx + eye_spacing]:
-            draw.arc(
-                [bx - 16, brow_y - 6, bx + 16, brow_y + 10],
-                start=200, end=340,
-                fill=hair_color, width=3,
-            )
+        # Eyebrows
+        brow_y = eye_y - 16
+        for bx in [cx - spacing, cx + spacing]:
+            if state == "speaking":
+                # Slightly raised eyebrows when speaking
+                draw.arc(
+                    [bx - 14, brow_y - 8, bx + 14, brow_y + 8],
+                    start=200, end=340,
+                    fill=hair_color, width=3,
+                )
+            else:
+                draw.arc(
+                    [bx - 14, brow_y - 4, bx + 14, brow_y + 8],
+                    start=200, end=340,
+                    fill=hair_color, width=3,
+                )
 
-        # ── Nose ──
-        nose_y = head_cy + 12
+        # Nose
+        nose_y = head_cy + 10
         draw.ellipse(
-            [cx - 5, nose_y - 3, cx + 5, nose_y + 5],
+            [cx - 4, nose_y - 2, cx + 4, nose_y + 4],
             fill=self._darken(skin, 0.85),
         )
 
-        # ── Mouth (state-dependent) ──
-        mouth_y = head_cy + 30
-        self._draw_mouth(draw, cx, mouth_y, lip_color, state)
-
-        # ── Ears ──
-        ear_y = head_cy
-        for ear_x in [cx - head_r + 5, cx + head_r - 5]:
+        # Cheek blush (subtle)
+        for cheek_x in [cx - 30, cx + 25]:
             draw.ellipse(
-                [ear_x - 8, ear_y - 12, ear_x + 8, ear_y + 12],
-                fill=skin,
+                [cheek_x - 8, head_cy + 8, cheek_x + 8, head_cy + 18],
+                fill=(*self._darken(skin, 0.9), 60),
             )
+
+        # Mouth
+        mouth_y = head_cy + 28
+        self._draw_mouth(draw, cx, mouth_y, lip_color, state)
 
         return img
 
     def _draw_hair(self, draw, cx, head_cy, head_r, color, style):
         if style == "long":
-            # Top hair volume
             draw.ellipse(
                 [cx - head_r - 8, head_cy - head_r - 15,
                  cx + head_r + 8, head_cy - 10],
                 fill=color,
             )
-            # Side hair left
             draw.ellipse(
                 [cx - head_r - 15, head_cy - 30,
                  cx - head_r + 35, head_cy + head_r + 50],
                 fill=color,
             )
-            # Side hair right
             draw.ellipse(
                 [cx + head_r - 35, head_cy - 30,
                  cx + head_r + 15, head_cy + head_r + 50],
                 fill=color,
             )
-
         elif style == "short":
-            # Top hair volume
             draw.ellipse(
                 [cx - head_r - 5, head_cy - head_r - 12,
                  cx + head_r + 5, head_cy - 20],
                 fill=color,
             )
-            # Slight side coverage
             draw.ellipse(
                 [cx - head_r - 5, head_cy - head_r - 5,
                  cx - head_r + 40, head_cy + 10],
@@ -210,28 +225,27 @@ class CharacterGenerator:
 
     def _draw_mouth(self, draw, cx, mouth_y, lip_color, state):
         if state == "speaking":
-            # Open mouth
             draw.ellipse(
-                [cx - 18, mouth_y - 10, cx + 18, mouth_y + 14],
+                [cx - 16, mouth_y - 8, cx + 16, mouth_y + 12],
                 fill=lip_color,
             )
-            # Inside mouth (dark)
             draw.ellipse(
-                [cx - 12, mouth_y - 4, cx + 12, mouth_y + 10],
+                [cx - 10, mouth_y - 2, cx + 10, mouth_y + 8],
                 fill=(80, 30, 30),
             )
-            # Teeth hint
             draw.rectangle(
-                [cx - 10, mouth_y - 4, cx + 10, mouth_y + 2],
-                fill=(250, 250, 250),
+                [cx - 8, mouth_y - 2, cx + 8, mouth_y + 3],
+                fill=(248, 248, 248),
             )
         else:
-            # Closed smile
             draw.arc(
-                [cx - 20, mouth_y - 12, cx + 20, mouth_y + 12],
+                [cx - 18, mouth_y - 10, cx + 18, mouth_y + 10],
                 start=10, end=170,
                 fill=lip_color, width=3,
             )
 
     def _darken(self, color, factor):
-        return tuple(int(c * factor) for c in color)
+        return tuple(int(c * factor) for c in color[:3])
+
+    def _lighten(self, color, factor):
+        return tuple(min(255, int(c * factor)) for c in color[:3])
