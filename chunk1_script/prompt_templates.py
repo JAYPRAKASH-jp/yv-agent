@@ -36,7 +36,7 @@ def _build_short_prompt(topic, profile):
         f"CATEGORY: {topic['category']}\n"
         f"LEVEL: {topic['level']}\n"
         f"TARGET AUDIENCE: {TARGET_AUDIENCE}\n"
-        f"VIDEO TYPE: YouTube Short (under 60 seconds)\n"
+        f"VIDEO TYPE: YouTube Short (under 40 seconds)\n"
         "\n"
         f"KEY POINTS TO COVER:\n{key_points_str}\n"
         "\n"
